@@ -18,7 +18,7 @@ import {
   UserPlus,
   ListOrdered,
 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { Button, IconButton, Modal, Segmented, Sheet, cx, useIsMobile } from '../components/ui';
 import CourtCanvas from '../editor/CourtCanvas';
 import ExportDialog from '../editor/ExportDialog';
@@ -32,6 +32,41 @@ import { findDrawing } from '../editor/ops';
 import { navigate } from '../lib/router';
 import { StorageService } from '../services/StorageService';
 import { useEditor, type Tool } from '../store/editor';
+import { useView } from '../store/view';
+
+const CourtView3D = lazy(() => import('../editor/CourtView3D'));
+
+/** 2D board or 3D arena, both editing the same play. */
+function CourtArea() {
+  const mode = useView((s) => s.mode);
+  if (mode === '2d') return <CourtCanvas />;
+  return (
+    <Suspense fallback={<div className="absolute inset-0 flex items-center justify-center text-mute"><Loader2 className="animate-spin" /></div>}>
+      <CourtView3D />
+    </Suspense>
+  );
+}
+
+function ViewToggle({ compact }: { compact?: boolean }) {
+  const mode = useView((s) => s.mode);
+  const set = useView((s) => s.set);
+  return (
+    <div className="flex shrink-0 rounded-lg bg-ink p-0.5 ring-1 ring-edge" role="radiogroup" aria-label="Вид">
+      {(['2d', '3d'] as const).map((m) => (
+        <button
+          key={m}
+          role="radio"
+          aria-checked={mode === m}
+          onClick={() => set({ mode: m })}
+          data-testid={`view-${m}`}
+          className={cx('rounded-md font-cond font-bold transition-colors', compact ? 'h-8 px-2 text-sm' : 'h-8 px-3 text-[15px]', mode === m ? 'bg-hoop text-ink' : 'text-mute hover:text-chalk')}
+        >
+          {m.toUpperCase()}
+        </button>
+      ))}
+    </div>
+  );
+}
 import { allCategories, useLibrary } from '../store/library';
 
 export default function EditorPage({ id }: { id: string }) {
@@ -102,24 +137,24 @@ function Editor() {
   );
 }
 
-function SaveIndicator() {
+function SaveIndicator({ compact }: { compact?: boolean }) {
   const status = useEditor((s) => s.saveStatus);
   const err = useEditor((s) => s.saveError);
   return (
     <span className={cx('flex items-center gap-1.5 whitespace-nowrap text-xs font-semibold', status === 'error' ? 'text-danger' : 'text-mute')} title={err ?? undefined} data-testid="save-status" aria-live="polite">
       {status === 'saving' && (
         <>
-          <Loader2 size={13} className="animate-spin" /> Сохранение...
+          <Loader2 size={13} className="animate-spin" /> <span className={compact ? 'sr-only' : undefined}>Сохранение...</span>
         </>
       )}
       {(status === 'saved' || status === 'idle') && (
         <>
-          <Check size={13} className="text-ok" /> Сохранено
+          <Check size={13} className="text-ok" /> <span className={compact ? 'sr-only' : undefined}>Сохранено</span>
         </>
       )}
       {status === 'error' && (
         <>
-          <AlertTriangle size={13} /> Ошибка сохранения
+          <AlertTriangle size={13} /> <span className={compact ? 'sr-only' : undefined}>Ошибка сохранения</span>
         </>
       )}
     </span>
@@ -162,8 +197,9 @@ function TopBar({ onExport, onSettings, mobile }: { onExport: () => void; onSett
             <ChevronDown size={13} className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-mute" />
           </div>
         )}
-        <SaveIndicator />
+        <SaveIndicator compact={mobile} />
       </div>
+      <ViewToggle compact={mobile} />
       <IconButton label="Отменить (Ctrl+Z)" onClick={undo} disabled={!canUndo} data-testid="undo">
         <Undo2 size={18} />
       </IconButton>
@@ -190,10 +226,11 @@ function CourtFloatingControls() {
   const camera = useEditor((s) => s.camera);
   const setCamera = useEditor((s) => s.setCamera);
   const tool = useEditor((s) => s.tool);
-  const hint = TOOL_HINTS[tool];
+  const mode = useView((s) => s.mode);
+  const hint = mode === '3d' ? undefined : TOOL_HINTS[tool];
   return (
     <>
-      {camera.zoom !== 1 || camera.x !== 0 || camera.y !== 0 ? (
+      {mode === '2d' && (camera.zoom !== 1 || camera.x !== 0 || camera.y !== 0) ? (
         <button
           onClick={() => setCamera({ zoom: 1, x: 0, y: 0 })}
           className="absolute right-3 top-3 flex items-center gap-1.5 rounded-lg bg-panel/90 px-2.5 py-1.5 text-xs font-semibold ring-1 ring-edge backdrop-blur"
@@ -223,7 +260,7 @@ function DesktopBody() {
           <Toolbar vertical />
         </aside>
         <main className="relative min-w-0 flex-1">
-          <CourtCanvas />
+          <CourtArea />
           <PreviewBadge />
           <CourtFloatingControls />
         </main>
@@ -268,7 +305,7 @@ function MobileBody() {
   return (
     <>
       <main className="relative min-h-0 flex-1">
-        <CourtCanvas />
+        <CourtArea />
         <PreviewBadge />
         <CourtFloatingControls />
         <div className="absolute bottom-3 left-3 flex overflow-hidden rounded-xl bg-panel/90 ring-1 ring-edge backdrop-blur" role="radiogroup" aria-label="Режим касания">

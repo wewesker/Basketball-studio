@@ -29,6 +29,7 @@ import { downloadBlob } from '../services/ExportService';
 import { allCategories, useLibrary } from '../store/library';
 import { TEMPLATES } from '../templates';
 import { plural } from '../utils/plural';
+import { InstallButton, OfflineBadge } from '../components/pwa';
 
 type Filter = { kind: 'all' } | { kind: 'favorites' } | { kind: 'folder'; id: string } | { kind: 'category'; name: string };
 type Sort = 'updated' | 'created' | 'name';
@@ -180,6 +181,8 @@ export default function PlaybookPage() {
         <Logo />
         <h1 className="font-cond text-2xl font-bold">Мой плейбук</h1>
         <div className="ml-auto flex items-center gap-1">
+          <OfflineBadge />
+          <InstallButton />
           <IconButton label="Сохранить резервную копию (JSON)" onClick={exportBackup} data-testid="backup-export">
             <Download size={18} />
           </IconButton>

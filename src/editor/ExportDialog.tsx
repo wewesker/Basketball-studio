@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Button, Modal, Segmented, Toggle, cx } from '../components/ui';
 import {
   ExportCancelled,
+  type Aspect,
   type ExportResult,
   type Quality,
   type VideoFormat,
@@ -16,6 +17,8 @@ import {
   videoDuration,
 } from '../services/ExportService';
 import { useEditor } from '../store/editor';
+import { useView } from '../store/view';
+import type { CameraPreset } from '../three/Scene3D';
 
 type Kind = 'video' | 'image' | 'pdf' | 'json';
 
@@ -28,6 +31,18 @@ export default function ExportDialog({ open, onClose }: { open: boolean; onClose
   const [fps, setFps] = useState(30);
   const [speed, setSpeed] = useState(1);
   const [titles, setTitles] = useState(true);
+  const viewPrefs = useView();
+  const [view, setView] = useState<'2d' | '3d'>(viewPrefs.mode);
+  const [aspect, setAspect] = useState<Aspect>('16:9');
+  const [camera, setCamera] = useState<CameraPreset>(viewPrefs.preset === 'free' ? 'tactical' : viewPrefs.preset);
+  const [follow, setFollow] = useState(viewPrefs.follow);
+  useEffect(() => {
+    if (open) {
+      setView(useView.getState().mode);
+      const p = useView.getState().preset;
+      setCamera(p === 'free' ? 'tactical' : p);
+    }
+  }, [open]);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<{ f: number; label: string }>({ f: 0, label: '' });
   const [result, setResult] = useState<ExportResult | null>(null);
@@ -63,8 +78,8 @@ export default function ExportDialog({ open, onClose }: { open: boolean; onClose
     const onProgress = (f: number, label: string) => setProgress({ f, label });
     try {
       let r: ExportResult;
-      if (kind === 'video') r = await exportVideo(play, { format, quality, fps, speed, holdStart: 0.6, holdEnd: 1.2, showTitles: titles, signal: ctrl.signal, onProgress });
-      else if (kind === 'image') r = await exportPng(play, stepIndex);
+      if (kind === 'video') r = await exportVideo(play, { format, quality, fps, speed, holdStart: 0.6, holdEnd: 1.2, showTitles: titles, view, aspect, camera, followBall: follow, signal: ctrl.signal, onProgress });
+      else if (kind === 'image') r = await exportPng(play, stepIndex, view === '3d' ? { camera } : undefined);
       else if (kind === 'pdf') r = await exportPdf(play, onProgress, ctrl.signal);
       else {
         const blob = new Blob([JSON.stringify(play, null, 2)], { type: 'application/json' });
@@ -111,8 +126,50 @@ export default function ExportDialog({ open, onClose }: { open: boolean; onClose
         ))}
       </div>
 
-      {kind === 'video' && (
+      {(kind === 'video' || kind === 'image') && (
         <div className="mt-5 grid gap-4 sm:grid-cols-2">
+          <div>
+            <span className="label">Вид</span>
+            <Segmented value={view} onChange={setView} options={[{ value: '2d', label: '2D-доска' }, { value: '3d', label: '3D-арена' }]} />
+          </div>
+          {view === '3d' && (
+            <div>
+              <span className="label">Камера</span>
+              <Segmented
+                value={camera}
+                onChange={setCamera}
+                options={[
+                  { value: 'top', label: 'Сверху' },
+                  { value: 'tactical', label: 'Тактика' },
+                  { value: 'broadcast', label: 'Трансляция' },
+                ]}
+              />
+            </div>
+          )}
+          {view === '3d' && kind === 'video' && (
+            <>
+              <div>
+                <span className="label">Формат кадра</span>
+                <Segmented
+                  value={aspect}
+                  onChange={setAspect}
+                  options={[
+                    { value: '16:9', label: '16:9' },
+                    { value: '9:16', label: '9:16 Reels' },
+                    { value: '1:1', label: '1:1' },
+                  ]}
+                />
+              </div>
+              <div className="self-end">
+                <Toggle label="Камера следит за мячом" checked={follow} onChange={setFollow} />
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {kind === 'video' && (
+        <div className="mt-4 grid gap-4 sm:grid-cols-2">
           <div>
             <span className="label">Формат</span>
             <Segmented value={format} onChange={setFormat} options={[{ value: 'mp4', label: 'MP4' }, { value: 'webm', label: 'WebM' }, { value: 'gif', label: 'GIF' }]} />

@@ -15,8 +15,11 @@ import { FONT_COND, FONT_UI, ensureFonts } from '../render/fonts';
 import { buildScene } from '../scene/build';
 import { computeStepStarts, locateTime, timelineInfo } from '../scene/engine';
 import { hostDownloads } from '../lib/hostDownloads';
+import type { CameraPreset } from '../three/Scene3D';
 
 export type VideoFormat = 'mp4' | 'webm' | 'gif';
+/** Frame shape for 3D videos: landscape, vertical for Reels/Stories, or square. */
+export type Aspect = '16:9' | '9:16' | '1:1';
 export type Quality = 'sd' | 'hd' | 'fhd';
 
 export const QUALITY_LONG_SIDE: Record<Quality, number> = { sd: 854, hd: 1280, fhd: 1920 };
@@ -31,6 +34,11 @@ export interface VideoExportOptions {
   holdStart: number;
   holdEnd: number;
   showTitles: boolean;
+  /** Render the 3D arena instead of the flat board. */
+  view?: '2d' | '3d';
+  aspect?: Aspect;
+  camera?: CameraPreset;
+  followBall?: boolean;
   signal?: AbortSignal;
   onProgress?: (fraction: number, label: string) => void;
 }
@@ -63,8 +71,84 @@ export function outputSize(play: Play, longSide: number): { width: number; heigh
   return { width: even((longSide * w) / h), height: even(longSide), view: v };
 }
 
+function frameSize(play: Play, longSide: number, opt: Pick<VideoExportOptions, 'view' | 'aspect'>) {
+  if (opt.view !== '3d') return outputSize(play, longSide);
+  const even = (n: number) => Math.max(2, Math.round(n / 2) * 2);
+  const [aw, ah] = (opt.aspect ?? '16:9').split(':').map(Number);
+  const view = viewBounds(play.court);
+  return aw >= ah ? { width: even(longSide), height: even((longSide * ah) / aw), view } : { width: even((longSide * aw) / ah), height: even(longSide), view };
+}
+
 export function videoDuration(play: Play, opt: Pick<VideoExportOptions, 'speed' | 'holdStart' | 'holdEnd'>) {
   return timelineInfo(play).total / opt.speed + opt.holdStart + opt.holdEnd;
+}
+
+type FrameFn = (ctx: CanvasRenderingContext2D, vt: number) => void;
+
+/** 2D or 3D frame renderer; `dispose` frees the WebGL context of the 3D one. */
+async function makeRenderer(play: Play, width: number, height: number, view: Rect, opt: VideoExportOptions & { fps: number }): Promise<{ render: FrameFn; dispose: () => void }> {
+  if (opt.view !== '3d') return { render: makeFrameRenderer(play, width, height, view, opt), dispose: () => undefined };
+  const { Scene3D } = await import('../three/Scene3D');
+  const gl = document.createElement('canvas');
+  gl.width = width;
+  gl.height = height;
+  const scene = new Scene3D(gl, { preserveDrawingBuffer: true, pixelRatio: 1 });
+  scene.resize(width, height);
+  scene.followBall = !!opt.followBall;
+  scene.setCameraPreset(opt.camera && opt.camera !== 'free' ? opt.camera : 'tactical', play, true);
+  const starts = computeStepStarts(play);
+  const total = timelineInfo(play).total;
+  let lastVt = -1;
+  const render: FrameFn = (ctx, vt) => {
+    const dt = lastVt < 0 ? 0 : Math.max(0, vt - lastVt) * opt.speed;
+    lastVt = vt;
+    const pt = Math.min(total, Math.max(0, (vt - opt.holdStart) * opt.speed));
+    const { step, t } = locateTime(play, pt);
+    scene.setInput({ play, stepIndex: step, t, starts, selectedId: null, showBadges: true }, dt);
+    scene.tick(dt || 1 / opt.fps);
+    scene.render();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(gl, 0, 0, width, height);
+    if (opt.showTitles) drawBroadcastCaption(ctx, play, step, width, height);
+  };
+  return { render, dispose: () => scene.dispose() };
+}
+
+/** Big broadcast-style caption used on 3D videos: step number box and title. */
+function drawBroadcastCaption(ctx: CanvasRenderingContext2D, play: Play, stepIndex: number, width: number, height: number) {
+  const s = play.steps[stepIndex];
+  const u = Math.min(width, height) / 24;
+  const x = u * 0.9;
+  let y = u * 0.9;
+  ctx.save();
+  ctx.textBaseline = 'top';
+  ctx.textAlign = 'left';
+  const num = String(stepIndex + 1);
+  ctx.font = `700 ${u * 1.1}px ${FONT_COND}`;
+  const nw = ctx.measureText(num).width + u * 0.7;
+  ctx.fillStyle = '#FF7A1A';
+  ctx.fillRect(x, y, nw, u * 1.35);
+  ctx.fillStyle = '#141518';
+  ctx.fillText(num, x + u * 0.35, y + u * 0.14);
+  y += u * 1.6;
+  ctx.font = `700 ${u * 1.7}px ${FONT_COND}`;
+  ctx.shadowColor = 'rgba(0,0,0,0.75)';
+  ctx.shadowBlur = u * 0.4;
+  ctx.fillStyle = '#F4F2EC';
+  const title = (s.title || `Этап ${stepIndex + 1}`).toUpperCase();
+  const words = title.split(/\s+/);
+  let line = '';
+  const maxW = width * 0.62;
+  for (const w of words) {
+    const test = line ? `${line} ${w}` : w;
+    if (ctx.measureText(test).width > maxW && line) {
+      ctx.fillText(line, x, y);
+      y += u * 1.75;
+      line = w;
+    } else line = test;
+  }
+  if (line) ctx.fillText(line, x, y);
+  ctx.restore();
 }
 
 /** Draws one frame of the play at video time `vt` into ctx. */
@@ -135,7 +219,7 @@ const nextFrame = () => new Promise<void>((r) => setTimeout(r, 0));
 export async function exportVideo(play: Play, opt: VideoExportOptions): Promise<ExportResult> {
   await ensureFonts();
   if (opt.format === 'gif') return exportGif(play, opt);
-  const { width, height, view } = outputSize(play, QUALITY_LONG_SIDE[opt.quality]);
+  const { width, height, view } = frameSize(play, QUALITY_LONG_SIDE[opt.quality], opt);
   const base = safeFilename(play.name);
 
   const mb = await import('mediabunny');
@@ -182,7 +266,7 @@ async function encodeWithWebCodecs(
   warning?: string,
 ): Promise<ExportResult> {
   const { canvas, ctx } = makeCanvas(width, height);
-  const render = makeFrameRenderer(play, width, height, view, opt);
+  const { render, dispose } = await makeRenderer(play, width, height, view, opt);
   const target = new mb.BufferTarget();
   const format = container === 'mp4' ? new mb.Mp4OutputFormat({ fastStart: 'in-memory' }) : new mb.WebMOutputFormat();
   const output = new mb.Output({ format, target });
@@ -211,6 +295,8 @@ async function encodeWithWebCodecs(
       /* ignore */
     }
     throw e;
+  } finally {
+    dispose();
   }
   const mime = container === 'mp4' ? 'video/mp4' : 'video/webm';
   return { blob: new Blob([target.buffer!], { type: mime }), filename: `${base}.${container}`, mime, warning };
@@ -220,7 +306,7 @@ async function encodeWithWebCodecs(
 async function encodeWithMediaRecorder(play: Play, opt: VideoExportOptions, width: number, height: number, view: Rect, base: string): Promise<ExportResult> {
   if (typeof MediaRecorder === 'undefined') throw new Error('Этот браузер не умеет записывать видео. Попробуйте Chrome, Edge, Safari или Firefox либо экспортируйте GIF.');
   const { canvas, ctx } = makeCanvas(width, height);
-  const render = makeFrameRenderer(play, width, height, view, opt);
+  const { render, dispose } = await makeRenderer(play, width, height, view, opt);
   const types = opt.format === 'mp4' ? ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm'] : ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
   const mime = types.find((t) => MediaRecorder.isTypeSupported(t));
   if (!mime) throw new Error('В этом браузере нет поддерживаемого видеоформата. Попробуйте экспортировать GIF.');
@@ -237,6 +323,7 @@ async function encodeWithMediaRecorder(play: Play, opt: VideoExportOptions, widt
     const tick = () => {
       if (opt.signal?.aborted) {
         rec.stop();
+        dispose();
         return reject(new ExportCancelled());
       }
       const vt = (performance.now() - t0) / 1000;
@@ -249,6 +336,7 @@ async function encodeWithMediaRecorder(play: Play, opt: VideoExportOptions, widt
   });
   rec.stop();
   await done;
+  dispose();
   const isMp4 = mime.startsWith('video/mp4');
   const type = isMp4 ? 'video/mp4' : 'video/webm';
   return {
@@ -264,15 +352,16 @@ async function encodeWithMediaRecorder(play: Play, opt: VideoExportOptions, widt
 async function exportGif(play: Play, opt: VideoExportOptions): Promise<ExportResult> {
   const { GIFEncoder, quantize, applyPalette } = await import('gifenc');
   const long = Math.min(QUALITY_LONG_SIDE[opt.quality], 800);
-  const { width, height, view } = outputSize(play, long);
+  const { width, height, view } = frameSize(play, long, opt);
   const { ctx } = makeCanvas(width, height);
-  const render = makeFrameRenderer(play, width, height, view, opt);
   const fps = Math.min(opt.fps, 15);
+  const { render, dispose } = await makeRenderer(play, width, height, view, { ...opt, fps });
   const duration = videoDuration(play, opt);
   const frames = Math.max(1, Math.ceil(duration * fps));
   const gif = GIFEncoder();
   const delay = Math.round(1000 / fps);
   let palette: number[][] | null = null;
+  try {
   for (let i = 0; i < frames; i++) {
     if (opt.signal?.aborted) throw new ExportCancelled();
     render(ctx, i / fps);
@@ -285,6 +374,9 @@ async function exportGif(play: Play, opt: VideoExportOptions): Promise<ExportRes
       opt.onProgress?.(i / frames, `Кодирование кадра ${i + 1} из ${frames}`);
       await nextFrame();
     }
+  }
+  } finally {
+    dispose();
   }
   gif.finish();
   const bytes = gif.bytes();
@@ -304,8 +396,28 @@ export async function renderStepImage(play: Play, stepIndex: number, longSide = 
   return canvas;
 }
 
-export async function exportPng(play: Play, stepIndex: number): Promise<ExportResult> {
-  const canvas = await renderStepImage(play, stepIndex, 2400);
+/** One still 3D frame of a step's starting position, with its paths on the floor. */
+export async function renderStep3D(play: Play, stepIndex: number, width: number, height: number, camera: CameraPreset = 'tactical'): Promise<HTMLCanvasElement> {
+  await ensureFonts();
+  const { Scene3D } = await import('../three/Scene3D');
+  const gl = document.createElement('canvas');
+  const scene = new Scene3D(gl, { preserveDrawingBuffer: true, pixelRatio: 1 });
+  try {
+    scene.resize(width, height);
+    scene.setCameraPreset(camera === 'free' ? 'tactical' : camera, play, true);
+    const starts = computeStepStarts(play);
+    scene.setInput({ play, stepIndex, t: null, starts, selectedId: null, showBadges: true }, 0);
+    scene.render();
+    const { canvas, ctx } = makeCanvas(width, height);
+    ctx.drawImage(gl, 0, 0);
+    return canvas;
+  } finally {
+    scene.dispose();
+  }
+}
+
+export async function exportPng(play: Play, stepIndex: number, view3d?: { camera: CameraPreset }): Promise<ExportResult> {
+  const canvas = view3d ? await renderStep3D(play, stepIndex, 2400, 1350, view3d.camera) : await renderStepImage(play, stepIndex, 2400);
   const blob = await new Promise<Blob>((res, rej) => canvas.toBlob((b) => (b ? res(b) : rej(new Error('Не удалось создать PNG'))), 'image/png'));
   return { blob, filename: `${safeFilename(play.name)} - этап ${stepIndex + 1}.png`, mime: 'image/png' };
 }

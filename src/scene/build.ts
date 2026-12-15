@@ -115,6 +115,9 @@ export interface BuildOptions {
   /** Hide layers marked invisible. Exports always respect visibility too. */
   respectLayers?: boolean;
   hideHiddenOnly?: boolean;
+  /** 3D view: the arena draws the court, players and ball itself. */
+  skipCourt?: boolean;
+  skipBodies?: boolean;
 }
 
 export interface BuiltScene {
@@ -133,8 +136,8 @@ export function buildScene(play: Play, opt: BuildOptions): BuiltScene {
   const prims: Prim[] = [];
 
   // Court
-  prims.push({ t: 'floor', rect: courtPlayingArea(play.court.standard), standard: play.court.standard });
-  for (const m of courtMarkings(play.court.standard)) {
+  if (!opt.skipCourt) prims.push({ t: 'floor', rect: courtPlayingArea(play.court.standard), standard: play.court.standard });
+  for (const m of opt.skipCourt ? [] : courtMarkings(play.court.standard)) {
     if (m.kind === 'paint') prims.push({ t: 'path', d: m.d, fill: COLORS.paint, stroke: COLORS.line, w: DIMS[play.court.standard].line });
     else if (m.kind === 'board') prims.push({ t: 'path', d: m.d, stroke: COLORS.chalk, w: 0.09, cap: 'butt' });
     else if (m.kind === 'rim') prims.push({ t: 'path', d: m.d, stroke: COLORS.orange, w: 0.06 });
@@ -164,7 +167,7 @@ export function buildScene(play: Play, opt: BuildOptions): BuiltScene {
   }
 
   // Players
-  if (vis('players')) {
+  if (vis('players') && !opt.skipBodies) {
     const order = [...play.players].sort((a, b) => (a.team === b.team ? 0 : a.team === 'B' ? -1 : 1));
     for (const p of order) {
       const pos = frame.positions[p.id];
@@ -183,7 +186,7 @@ export function buildScene(play: Play, opt: BuildOptions): BuiltScene {
   }
 
   // Ball
-  if (frame.ball && vis('ball')) {
+  if (frame.ball && vis('ball') && !opt.skipBodies) {
     const b = frame.ball;
     let pos = b.pos;
     if (b.holder && b.flight === null) {
@@ -391,10 +394,10 @@ function drawDrawing(prims: Prim[], d: Drawing, m: Mat, selected: boolean) {
     }
     case 'circle': {
       if (selected) prims.push({ t: 'circle', c: d.center, r: d.radius, stroke: COLORS.select, w: d.width + 0.2, opacity: 0.35, fill: 'none' });
-      const r = d.radius;
-      const cx = d.center.x;
-      const cy = d.center.y;
-      const pd = `M${cx - r} ${cy}A${r} ${r} 0 1 1 ${cx + r} ${cy}A${r} ${r} 0 1 1 ${cx - r} ${cy}Z`;
+      // Sampled polygon rather than SVG arcs so the 3D floor overlay can use it too.
+      const ring: Vec[] = [];
+      for (let i = 0; i < 72; i++) ring.push({ x: d.center.x + d.radius * Math.cos((i / 72) * Math.PI * 2), y: d.center.y + d.radius * Math.sin((i / 72) * Math.PI * 2) });
+      const pd = pathToD(ring, true);
       prims.push({ t: 'path', d: pd, stroke: d.color, w: d.width, dash, fill: d.fill ? hexAlpha(d.color, 0.2) : 'none', id: d.id });
       break;
     }
